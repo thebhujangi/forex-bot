@@ -160,3 +160,25 @@ def test_skip_trade_places_nothing(monkeypatch):
     assert m.sent == [] and t.status == "skipped" and "skipped" in sent[0]
     bot.handle_button({"id": "q", "data": f"place:{t.id}", "message": {"chat": {"id": 1}}})
     assert len(m.sent) == 1 and "Placed in MT5" in sent[1]
+
+
+def test_first_target_closed_by_mt5_moves_the_rest_to_breakeven(monkeypatch):
+    m = FakeMT5()
+    bot, rb = make_bot(monkeypatch, m)
+    src = rb.Source(name="x", strategy="london_breakout", symbols=["XAUUSD"], horizon="INTRADAY", tier="", stats="")
+    t = rb.track(sig(order_type="market", tp1=104.0, tp2=109.0), src)
+    bot.tracked = [t]
+    bot.execute([t])
+    first, second = m.positions
+    bot.state.update(mt5_links={str(p.ticket): {"signal": t.id, "symbol": "XAUUSD", "side": "buy", "lots": 1, "price": 100}
+                                for p in m.positions}, mt5_links_ready=True)
+    m.positions = [second]                                         # MT5 closed the first one at its target
+    hist = {first.ticket: dict(ticket=first.ticket, symbol="XAUUSD", side="buy", lots=0.1, open_price=100.2,
+                               opened=NOW, close_price=104.0, closed=NOW, profit=38.0, fully_closed=True)}
+    fake_m = NS(position_history=lambda *a, **k: hist)
+    bot.cfg["broker"]["server_time"] = "eu_dst"
+    from forexbot.assistant import Position
+    pos = [Position(ticket=second.ticket, symbol="XAUUSD", side="buy", lots=0.1, open_price=100.2, sl=95, tp=109,
+                       price=104, profit=38, opened=NOW, comment=second.comment)]
+    bot.sync_mt5_trades(fake_m, pos, NOW)
+    assert m.positions[0].sl == 100.2 and any("can't lose" in o["text"] for o in bot.state["outbox"])

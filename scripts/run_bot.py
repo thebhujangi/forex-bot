@@ -768,6 +768,15 @@ class Bot:
                 t.close(h["close_price"], h["closed"], outcome="closed_in_mt5")
             self.queue(f"mt5closed:{tk}", closed_message(h, t, len(others), self.specs[h["symbol"]].fmt))
             log(f"MT5 trade {tk} closed, {h['profit']:+.2f} USD")
+            # First target of a two-order trade the bot placed: MT5's own record decides, so the rest goes
+            # to breakeven even when the bot's price model missed the touch (2 Dec 2026: ETH lost -$53 so).
+            if t is not None and t.auto and others and h["profit"] > 0:
+                bad = ex.breakeven(self.mt5, t.id, self.specs[t.symbol].digits)
+                self.queue(f"be_mt5:{tk}", f"🤖 <b>First target hit: {t.side.upper()} {t.symbol}</b>. I moved the stop "
+                                           f"on the rest to its entry in MT5, so it can't lose."
+                           if not bad else f"⚠️ <b>First target hit on {t.symbol}</b>, but I couldn't move the other "
+                                           f"order's stop to entry ({html.escape('; '.join(bad))}). Please do it in MT5.")
+                log(f"breakeven after MT5 target {tk}: {'; '.join(bad) or 'done'}")
 
         if first:
             # Signals you'd already closed before this existed: match them to closed trades.
