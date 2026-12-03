@@ -61,6 +61,22 @@ signals:
     # Across all 8 coins, 2024-26 was only ~+0.04R, so the BTC/ETH/XRP edge is fragile.
     # 2026-10-22 re-test (scripts/research.py, Elev8 MT5 data): BTC/ETH +0.41R in-sample,
     # +0.26R unseen. 3 coins: 0.32%/month at 1% risk, worst fall 10%.
+  - name: crypto_trend_4h
+    strategy: daily_trend
+    symbols: [BTCUSD, ETHUSD, XRPUSD]
+    horizon: LONG-TERM
+    tier: "Promising (demo): passed the strict test, but picked from 144 settings, so live demo results decide"
+    stats: "Tested on Elev8 prices 2019-2026: about 128 trades a year on BTC/ETH/XRP (2-3 a week), wins about 4 in 10, +0.15x risk per trade, every year positive. Worst drop 21% at 1% risk; losing runs of up to 13 in a row happen."
+    params: {timeframe: H4, entry_days: 55, sl_atr: 2.0, trail_atr: 2.0, lookback_bars: 300}
+    # Added 2026-12-03 at the user's request for more trend signals (scripts/research_trend_more.py):
+    # 144 settings (daily/4-hour x 10/20/30/55 x stop 1.5/2/3 x trail 2/3/5 ATR) on crypto and metals & oil.
+    # PASS only: crypto 4h 55/2/2 (+0.145R, t 3.1, 2019-23 +0.18, 2024-26 +0.10, 2x costs +0.095,
+    # +18.6R a year, every year positive, worst drop 21R), crypto 4h 55/3/2 (+12.7R/yr) and crypto daily
+    # 55/3/3 (+4.8R/yr, about the same as live). All 72 crypto settings were positive. Random entries
+    # with the same stops: +0.7R a year (the rule beat all 20 copies). Metals & oil on 4-hour candles
+    # mostly lost; metals daily 30/1.5/5 made +14R/yr and beat random, but t 2.4 < 3: not added.
+    # Faster settings with tight stops (crypto 4h 20/1.5/5: +31.6R/yr) did NOT beat random entries
+    # (+16.7R/yr) and fell 54% at worst. Only one trade per coin in this feed at a time, as tested.
   - name: commodity_trend
     strategy: daily_trend
     symbols: [XAUUSD, XAGUSD, XBRUSD, XTIUSD]
@@ -185,7 +201,7 @@ grok_trades:
 # no tested strategy reaches 2% a month at sensible risk (see crypto_trend notes above).
 targets:
   monthly_return_pct: 2.0
-  tested_monthly_pct: 0.6      # 2019-26 tests of the live feeds at 1% risk: crypto ~12 tr/yr x +0.35R + metals & oil ~11 tr/yr x +0.3R
+  tested_monthly_pct: 2.2      # 2019-26 tests at 1% risk: crypto daily +4.7R/yr, metals & oil +4.1R/yr, crypto 4-hour +18.6R/yr
 
 # If auto-detection picks the wrong broker symbol, map it here, e.g. XAUUSD: XAUUSD.std
 symbol_map: {}

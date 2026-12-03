@@ -887,7 +887,9 @@ class Bot:
                 for sigs in groups.values():
                     for sig in sigs:
                         if src.horizon == "LONG-TERM":   # an opposite trend signal ends the old trade
-                            for t in self.tracked:
+                            for t in self.tracked:   # only this feed's own trades: a 4-hour sell must
+                                if t.source != src.name:   # not close a daily trend trade
+                                    continue
                                 alert = reversal_alert(t, sig, self.specs[sym])
                                 if alert and alert[0] not in self.state["sent"]:
                                     self.send_once(alert[0], self.manage(t, *alert))
@@ -916,7 +918,8 @@ class Bot:
         if src.strategy == "daily_trend":
             n = params["entry_days"]
             hi, lo = bars["high"].iloc[-n - 1:-1].max(), bars["low"].iloc[-n - 1:-1].min()
-            log(f"daily check {src.name} {sym} {t + pd.Timedelta(days=1):%d %b}: close {c:g}, {n}-day low {lo:g} high {hi:g} -> {sides}")
+            when = f"{t + pd.Timedelta(days=1):%d %b}" if params["timeframe"] == "D1" else f"{t:%d %b %H:%M} UTC"
+            log(f"trend check {src.name} {sym} {when}: close {c:g}, {n}-candle low {lo:g} high {hi:g} -> {sides}")
         elif fresh:
             log(f"pattern check {src.name} {sym} {t:%d %b %H:%M}: {sides}")
 

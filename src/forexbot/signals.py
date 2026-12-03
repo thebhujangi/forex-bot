@@ -301,6 +301,8 @@ ORDER_HINTS = {
 def horizon_line(source: Source) -> str:
     if source.horizon == "INTRADAY" and source.params.get("timeframe") in ("H4", "D1"):
         return "🗓️ SWING (days; closed at the target, the stop or the time limit)"
+    if source.horizon == "LONG-TERM" and source.params.get("timeframe") == "H4":
+        return "📅 TREND, 4-hour chart (hours to days; no fixed target, the stop follows the price)"
     return "📅 LONG-TERM (days to weeks)" if source.horizon == "LONG-TERM" else "⚡ INTRADAY (minutes to hours)"
 
 
@@ -453,7 +455,7 @@ def history_row(t: Tracked) -> dict:
             "placed": t.placed, "result_r": round(t.result_r or 0.0, 3), "outcome": t.outcome}
 
 
-FEED_NAMES = {"crypto_trend": "Crypto trend (tested)", "commodity_trend": "Metals & oil trend (promising)",
+FEED_NAMES = {"crypto_trend": "Crypto trend (tested)", "crypto_trend_4h": "Crypto trend 4-hour (promising)", "commodity_trend": "Metals & oil trend (promising)",
               "fx_gold_trend": "⚗️ Gold/FX trend",
               "x_crypto_breakout": "⚗️ Crypto breakout", "x_crypto_pullback": "⚗️ Crypto pullback",
               "x_fx_ny_range": "⚗️ Gold/FX NY range", "x_grok": "⚗️ Grok AI trades",
