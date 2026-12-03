@@ -17,11 +17,14 @@ import html
 import http.client
 import json
 import ssl
+import subprocess
 import sys
 import time
 import traceback
 import urllib.error
+from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 
@@ -30,6 +33,8 @@ from forexbot import headlines as hl
 from forexbot import myfxbook as fxb
 from forexbot import grok
 from forexbot import executor as ex
+from forexbot import learning as ln
+from forexbot import review
 from forexbot import grok_trades as gt
 from forexbot.analysis import briefing, levels, market_line
 from forexbot.assistant import MonitorContext, check_positions, position_size
@@ -41,7 +46,7 @@ from forexbot.models import Signal
 from forexbot.news import fetch_events, relevant
 from forexbot.signals import (HISTORY_COLUMNS, Source, cancel_sibling, copy_buttons, follow, follow_replay,
                               format_pair, format_signal, from_dict, history_row, new_signals, reversal_alert,
-                              signal_from_dict,
+                              signal_from_dict, FEED_NAMES,
                               to_dict, track, weekly_report)
 from forexbot.strategies import chart_patterns as cp
 from forexbot.strategies.common import parse_hm
@@ -52,6 +57,7 @@ from forexbot.timeutils import NEW_YORK, ROLLOVER_SHIFT, TIMEFRAME_MINUTES, trad
 sys.stdout.reconfigure(encoding="utf-8")
 HISTORY_FILE = STATE_DIR / "signal_history.csv"
 GROK_FILE = STATE_DIR / "grok_calls.csv"           # paper-only Grok experiment
+LEARNED_FILE = STATE_DIR / "learned.json"         # monthly learning check (scripts/learn.py)
 LEAN_FILE = STATE_DIR / "news_lean.csv"            # headline lean at each signal, to test later
 LOG_FILE = DATA_DIR / "bot.log"
 
@@ -71,6 +77,7 @@ markets every hour; the bot only sends trades that pass its safety rules). Demo 
 <b>Commands</b>
 /markets: the price each market needs to reach for its next signal
 /patterns: chart patterns on your markets now, with how each did in testing
+/learn: what the bot has learned (monthly check) and lessons from your trades and closes
 /patterns off, /patterns on: stop or restart chart-pattern signals
 /grok: how Grok's trades are doing vs what Grok costs, plus its daily calls
 /grok off, /grok on: stop or restart Grok's trade signals
@@ -239,7 +246,7 @@ class Bot:
             try:
                 reply = {"/size": self.cmd_size, "/news": self.cmd_news, "/status": self.cmd_status,
                          "/signals": self.cmd_signals, "/markets": self.cmd_markets, "/grok": self.cmd_grok, "/crowd": self.cmd_crowd, "/report": self.cmd_report,
-                         "/headlines": self.cmd_headlines, "/patterns": self.cmd_patterns,
+                         "/headlines": self.cmd_headlines, "/patterns": self.cmd_patterns, "/learn": self.cmd_learn,
                          "/help": lambda a: HELP, "/start": lambda a: HELP}.get(cmd, lambda a: None)(args)
             except Exception as e:
                 reply = f"Sorry, that didn't work: {html.escape(str(e))}"
@@ -568,6 +575,84 @@ class Bot:
         self.tg.send(self.cmd_report())
         self.state["last_report"] = week      # only once it has really gone out
         log("sent weekly report")
+        try:
+            self.queue(f"learn:{week}", self.cmd_learn())
+        except Exception as e:
+            log(f"weekly lessons skipped: {e}")
+
+    # ---------- learning (forexbot/learning.py, scripts/learn.py, forexbot/review.py) ----------
+    def learned(self) -> dict:
+        return ln.load(LEARNED_FILE).get("feeds", {})
+
+    def learning_jobs(self):
+        """Monthly: start the learning check in the background (it replays every feed since 2019, so it
+        takes a while and runs as its own program). Every 10 minutes: tell you when it has finished."""
+        if self.cloud or not self.due("learning", 600):
+            return
+        now = pd.Timestamp.now(tz=self.tz)
+        last = self.state.get("learn_started")
+        if now.weekday() == 6 and 3 <= now.hour < 5 and (last is None or now - pd.Timestamp(last) > pd.Timedelta(days=27)):
+            script = Path(__file__).with_name("learn.py")
+            with open(DATA_DIR / "learn.log", "w", encoding="utf-8") as f:
+                subprocess.Popen([sys.executable, "-X", "utf8", str(script), "--download"], stdout=f, stderr=subprocess.STDOUT,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.state["learn_started"] = now.isoformat()
+            log("monthly learning check started")
+        if LEARNED_FILE.exists():
+            stamp = ln.load(LEARNED_FILE).get("updated")
+            if stamp and stamp != self.state.get("learn_seen"):
+                self.state["learn_seen"] = stamp
+                self.queue(f"learned:{stamp}", "🧠 <b>Monthly learning check finished.</b>\n" + self.learned_lines(changes_only=True))
+
+    def learned_lines(self, changes_only: bool = False) -> str:
+        feeds = self.learned()
+        if not feeds:
+            return "No learning check has run yet (it runs on the first Sunday night of each month)."
+        out = []
+        for name, v in feeds.items():
+            label = FEED_NAMES.get(name, name)
+            changed = v.get("enabled") != v.get("was_enabled")
+            if changes_only and not changed and not v.get("enabled"):
+                continue
+            if "test_all" not in v:
+                out.append(f"• {label}: too few trades a year to learn from.")
+                continue
+            state = "🟢 filter ON" if v["enabled"] else "⚪ no filter"
+            out.append(f"• {label}: {state}. On unseen years the trades it would keep averaged {v['test_kept']:+.2f}x risk "
+                       f"vs {v['test_all']:+.2f}x for all{'' if v['enabled'] else ' (not a clear, steady improvement)'}.")
+            lr = v.get("learned") or {}
+            if v["enabled"] and (lr.get("helps") or lr.get("hurts")):
+                out.append(f"  Wins came more with: {', '.join(lr.get('helps', []))}; less with: {', '.join(lr.get('hurts', []))}.")
+        if changes_only and not out:
+            return "Nothing changed: no feed has a learned filter that clearly improves it."
+        return "\n".join(out)
+
+    def cmd_learn(self, args=None) -> str:
+        text = ["🧠 <b>What the bot has learned</b> (monthly check of every feed since 2019)", self.learned_lines(), ""]
+        if self.ensure_mt5():
+            from datetime import datetime, timezone
+            df = review.closed_trades(self.mt5, datetime(2026, 11, 1, tzinfo=timezone.utc), self.cfg["broker"]["server_time"])
+            text += review.lines(self.mt5, df)
+        return "\n".join(text)
+
+    def learned_filter(self, src, sym: str, sig) -> tuple[bool, str]:
+        """For feeds where the monthly check switched a filter on: keep or hold back this signal."""
+        v = self.learned().get(src.name) or {}
+        if not v.get("enabled") or not v.get("model"):
+            return True, ""
+        params = {**self.cfg["strategies"][src.strategy], **src.params}
+        tf = params["timeframe"]
+        bars = self.market.bars(sym, tf, 1000, confirmed=True)
+        i = bars.index.get_indexer([sig.created - pd.Timedelta(minutes=TIMEFRAME_MINUTES[tf])])[0]
+        if i < 0:
+            return True, ""
+        btc = ln.btc_trend(self.market.bars("BTCUSD", "D1", 400, confirmed=True))
+        row = ln.features(bars, [i], [sig.direction], pd.DatetimeIndex([sig.created]), btc).iloc[0].to_dict()
+        row.update({f"sym_{s}": float(s == sym) for s in src.symbols})
+        m = ln.Model(v["model"])
+        score = m.score(row)
+        why = "; ".join(m.reasons(row))
+        return score >= m.cut, f" Learned filter: score {score:.2f} (needs {m.cut:.2f}): {why}."
 
     def cmd_signals(self, args=None) -> str:
         active = [t for t in self.tracked if t.active and t.status != "skipped"]
@@ -905,6 +990,13 @@ class Bot:
                         if near:
                             log(f"{src.name} {sym} {sigs[0].side} held back: {near[0].title} within {src.news_hold_minutes} min")
                             continue
+                    if len(sigs) == 1:
+                        keep, note = self.learned_filter(src, sym, sigs[0])
+                        if not keep:
+                            log(f"{src.name} {sym} {sigs[0].side} held back by the learned filter:{note}")
+                            continue
+                        if note:
+                            sigs = [replace(sigs[0], reason=sigs[0].reason + note)]
                     self.send_signals(src, sym, sigs, events)
                 self.state["last_signal_bar"][key] = last_close.isoformat()
 
@@ -1188,7 +1280,7 @@ class Bot:
                           ("news-reaction", self.news_reaction),
                           ("mt5", None if self.cloud else self.monitor), ("outbox", self.flush_outbox),
                           ("brief", self.morning_brief), ("grok", self.grok_daily), ("grok-trades", self.grok_trades),
-                          ("report", self.weekly_report), ("history", self.save_history)):
+                          ("report", self.weekly_report), ("learning", self.learning_jobs), ("history", self.save_history)):
             if job is not None:
                 self.guarded(name, job)
 

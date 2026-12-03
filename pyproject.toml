@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+learn = ["scikit-learn"]           # scripts/learn.py (the monthly learning check)
 
 [tool.setuptools.packages.find]
 where = ["src"]
