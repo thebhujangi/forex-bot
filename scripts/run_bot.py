@@ -46,7 +46,7 @@ from forexbot.models import Signal
 from forexbot.news import fetch_events, relevant
 from forexbot.signals import (HISTORY_COLUMNS, Source, cancel_sibling, copy_buttons, follow, follow_replay,
                               format_pair, format_signal, from_dict, history_row, new_signals, reversal_alert,
-                              signal_from_dict, FEED_NAMES,
+                              signal_from_dict, FEED_NAMES, COMPARE_COLUMNS, compare_lines, compare_row,
                               to_dict, track, weekly_report)
 from forexbot.strategies import chart_patterns as cp
 from forexbot.strategies.common import parse_hm
@@ -57,6 +57,7 @@ from forexbot.timeutils import NEW_YORK, ROLLOVER_SHIFT, TIMEFRAME_MINUTES, trad
 sys.stdout.reconfigure(encoding="utf-8")
 HISTORY_FILE = STATE_DIR / "signal_history.csv"
 GROK_FILE = STATE_DIR / "grok_calls.csv"           # paper-only Grok experiment
+COMPARE_FILE = STATE_DIR / "closes_vs_plan.csv"   # your closes next to the plan's result
 LEARNED_FILE = STATE_DIR / "learned.json"         # monthly learning check (scripts/learn.py)
 LEAN_FILE = STATE_DIR / "news_lean.csv"            # headline lean at each signal, to test later
 LOG_FILE = DATA_DIR / "bot.log"
@@ -327,7 +328,7 @@ class Bot:
         target = t
         if kind in ("oco", "reverse"):       # these keys carry the id of the trade to act on
             target = next((x for x in self.tracked if x.id == key.split(":")[1]), None)
-        if target is None or not target.auto or not self.ensure_mt5():
+        if target is None or not target.auto or target.status == "shadow" or not self.ensure_mt5():
             return text
         f, digits = self.specs[target.symbol].fmt, self.specs[target.symbol].digits
         name = f"{target.side.upper()} {target.symbol}"
@@ -360,7 +361,26 @@ class Bot:
         risk = abs(t.entry - t.sl)
         return t.sign * (price - t.entry) / risk if price and risk else None
 
+    def save_compares(self):
+        """When the plan behind a trade you closed has ended, write both results side by side."""
+        done = [t for t in self.tracked if t.user and t.user.get("by_you") and t.status == "closed"
+                and not t.user.get("logged")]
+        if not done:
+            return
+        pd.DataFrame([compare_row(t) for t in done], columns=COMPARE_COLUMNS).to_csv(
+            COMPARE_FILE, mode="a", header=not COMPARE_FILE.exists(), index=False)
+        for t in done:
+            t.user["logged"] = True
+            log(f"signal {t.id}: plan ended ({t.outcome}, {t.result_r:+.2f}x) vs your close {t.user['profit']:+.2f} USD")
+
+    def compare_report(self) -> list[str]:
+        rows = pd.read_csv(COMPARE_FILE) if COMPARE_FILE.exists() else pd.DataFrame(columns=COMPARE_COLUMNS)
+        running = [(t, self.current_r(t)) for t in self.tracked if t.status == "shadow" and t.user]
+        fmt = {s: sp.fmt for s, sp in self.specs.items()}
+        return compare_lines(rows, running, fmt, self.tz, pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=7))
+
     def save_history(self):
+        self.save_compares()
         done = [t for t in self.tracked if t.status == "closed" and not t.recorded]
         if not done:
             return
@@ -390,6 +410,10 @@ class Bot:
         text = weekly_report(hist, open_sigs, now, account, per_r=balance * risk / 100,
                              start_balance=balance, risk_pct=risk, target_pct=targets.get("monthly_return_pct"),
                              tested_pct=targets.get("tested_monthly_pct"), tested={s.name for s in self.sources if not s.experimental}, positions=positions)
+        try:
+            text += "\n" + "\n".join(self.compare_report())
+        except Exception as e:
+            log(f"closes-vs-plan section skipped: {e}")
         if self.grok_trade_lines(hist):
             text += "\n\n" + "\n".join(self.grok_trade_lines(hist))
         if (self.cfg.get("grok") or {}).get("enabled") and GROK_FILE.exists():
@@ -655,7 +679,7 @@ class Bot:
         return score >= m.cut, f" Learned filter: score {score:.2f} (needs {m.cut:.2f}): {why}."
 
     def cmd_signals(self, args=None) -> str:
-        active = [t for t in self.tracked if t.active and t.status != "skipped"]
+        active = [t for t in self.tracked if t.active and not t.quiet]
         if not active:
             return ("No signals open right now. They're sent automatically: long-term ones a few times a "
                     "month, experimental intraday ones several times a day while markets are active.")
@@ -849,8 +873,24 @@ class Bot:
             link = links.pop(tk)
             t = by_id.get(link["signal"])
             others = [k for k, v in links.items() if t is not None and v["signal"] == t.id]
+            if t is not None:
+                # Add this order to what you got from the trade; if you closed any of it yourself, the plan is
+                # followed to its own end on paper so the two can be compared in the weekly report.
+                spec = self.specs[t.symbol]
+                u = t.user or {"profit": 0.0, "lots": 0.0, "by_you": False}
+                u["profit"] += h["profit"]
+                u["lots"] += h["lots"]
+                u["risk_usd"] = u["lots"] * abs(t.entry - t.sl) * spec.money_per_price_unit(1.0, t.entry)
+                u["time"], u["price"] = pd.Timestamp(h["closed"]).isoformat(), h["close_price"]
+                u["by_you"] = u["by_you"] or h.get("by") == "you"
+                t.user = u
             if t is not None and t.active and not others:
-                t.close(h["close_price"], h["closed"], outcome="closed_in_mt5")
+                if t.user.get("by_you"):
+                    t.placed, t.status = True, "shadow"     # keep following quietly until the plan ends
+                    log(f"signal {t.id}: you closed it ({t.user['profit']:+.2f} USD); following the plan to its end")
+                else:
+                    t.user = None                          # MT5 closed it (stop/target/bot): that IS the plan
+                    t.close(h["close_price"], h["closed"], outcome="closed_in_mt5")
             self.queue(f"mt5closed:{tk}", closed_message(h, t, len(others), self.specs[h["symbol"]].fmt))
             log(f"MT5 trade {tk} closed, {h['profit']:+.2f} USD")
             # First target of a two-order trade the bot placed: MT5's own record decides, so the rest goes

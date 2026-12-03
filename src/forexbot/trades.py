@@ -45,6 +45,11 @@ def closed_message(h: dict, t: Tracked | None, still_open: int, fmt) -> str:
         risk = abs(t.entry - t.sl)
         r = t.sign * (h["close_price"] - h["open_price"]) / risk if risk else 0.0
         lines.append(f"That's {r:+.1f}x the planned risk on the signal from {pd.Timestamp(t.created):%d %b}.")
-        lines.append("Your other order for this signal is still open; I'm still following it."
-                     if still_open else "I've stopped following this signal: no more stop updates for it.")
+        if still_open:
+            lines.append("Your other order for this signal is still open; I'm still following it.")
+        elif h.get("by") == "you":
+            lines.append("You closed it, so no more instructions for it. I'll keep following it quietly until the "
+                         "plan would have closed it, and the weekly report will show your result next to the plan's.")
+        else:
+            lines.append("I've stopped following this signal: no more stop updates for it.")
     return "\n".join(lines)

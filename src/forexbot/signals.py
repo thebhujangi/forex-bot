@@ -63,6 +63,7 @@ class Tracked:
     fill_notified: bool = False
     outcome: str | None = None      # how it ended: sl, tp2, be, time, trail, reversed, expired...
     flags: list = field(default_factory=list)   # one-off prompts already sent (e.g. "maybe triggered")
+    user: dict | None = None        # your own close in MT5: profit, lots, time, price (compared with the plan)
 
     def close(self, exit_price: float, when: pd.Timestamp | None = None, outcome: str = "stop"):
         risk = abs(self.entry - self.sl)
@@ -78,7 +79,12 @@ class Tracked:
     @property
     def active(self) -> bool:
         """Still being followed. Skipped signals are followed too, so the report shows how they'd have done."""
-        return self.status in ("new", "placed", "skipped")
+        return self.status in ("new", "placed", "skipped", "shadow")
+
+    @property
+    def quiet(self) -> bool:
+        """Followed without messages: you skipped it, or you closed it and I'm finishing the plan on paper."""
+        return self.status in ("skipped", "shadow")
 
 
 def new_signals(source: Source, bars: pd.DataFrame, symbol: str, params: dict, spec: SymbolSpec,
@@ -142,7 +148,7 @@ def cancel_sibling(filled: Tracked, others: list[Tracked], spec: SymbolSpec, now
         if o is filled or not o.active or (o.signal or {}).get("oco_group") != group or o.fill_notified:
             continue
         o.placed = o.placed or o.status == "placed"
-        loud = o.status != "skipped"
+        loud = not o.quiet
         o.status, o.outcome, o.result_r, o.closed_at = "closed", "oco", 0.0, now.isoformat()
         if loud:
             sig = signal_from_dict(o.signal)
@@ -173,7 +179,7 @@ def follow_replay(t: Tracked, bars: pd.DataFrame, cost, spec: SymbolSpec,
     sig = signal_from_dict(t.signal)
     f = spec.fmt
     name = f"{sig.label} {t.symbol}"
-    loud = t.status != "skipped"
+    loud = not t.quiet
     res = simulate(sig, Bars.from_df(bars), cost, doubt) if len(bars) else None
 
     # Not filled on our prices, but it would have on prices `doubt` higher or lower: ask to check MT5.
@@ -397,8 +403,8 @@ def follow(t: Tracked, highs_lows: pd.DataFrame, price: float, spec: SymbolSpec)
 
     # Stopped out?
     if t.sign * (price - t.cur_sl) <= 0:
-        was_skipped = t.status == "skipped"
-        t.close(t.cur_sl)
+        was_skipped = t.quiet
+        t.close(t.cur_sl, outcome="trail" if t.cur_sl != t.sl else "stop")
         result = t.result_r
         if was_skipped:
             return alerts          # no ping for a signal you skipped; it still counts in the report
@@ -408,7 +414,7 @@ def follow(t: Tracked, highs_lows: pd.DataFrame, price: float, spec: SymbolSpec)
             f"(if you set the stop in MT5 it has already closed). This signal is finished."))
         return alerts
 
-    if t.status == "skipped":
+    if t.quiet:
         return alerts              # follow quietly
 
     # Stop moved enough to tell you (at least a quarter of the trailing distance). Sent whether or
@@ -436,7 +442,7 @@ def follow(t: Tracked, highs_lows: pd.DataFrame, price: float, spec: SymbolSpec)
 def reversal_alert(t: Tracked, new: Signal, spec: SymbolSpec) -> tuple[str, str] | None:
     if not t.active or t.symbol != new.symbol or t.side == new.side:
         return None
-    was_skipped = t.status == "skipped"
+    was_skipped = t.quiet
     t.close(new.entry, new.created, outcome="reversed")
     if was_skipped:
         return None
@@ -570,3 +576,52 @@ def to_dict(t: Tracked) -> dict:
 
 def from_dict(d: dict) -> Tracked:
     return Tracked(**d)
+
+
+COMPARE_COLUMNS = ["id", "source", "symbol", "side", "created", "lots", "risk_usd", "your_time", "your_price",
+                   "your_profit", "your_r", "plan_time", "plan_reason", "plan_r", "plan_profit"]
+PLAN_WORDS = {"sl": "stop loss", "stop": "stop loss", "trail": "trailing stop", "be": "stop at entry", "tp1": "first target",
+              "tp2": "final target", "time": "time limit", "reversed": "trend reversed", "closed_in_mt5": "closed in MT5",
+              "expired": "never triggered", "oco": "other side triggered"}
+
+
+def compare_row(t: Tracked) -> dict:
+    """Your close next to what the bot's plan did with the same trade."""
+    u = t.user
+    plan_r = float(t.result_r or 0.0)
+    return {"id": t.id, "source": t.source, "symbol": t.symbol, "side": t.side, "created": t.created, "lots": u["lots"],
+            "risk_usd": u["risk_usd"], "your_time": u["time"], "your_price": u["price"], "your_profit": u["profit"],
+            "your_r": u["profit"] / u["risk_usd"] if u["risk_usd"] else 0.0, "plan_time": t.closed_at,
+            "plan_reason": t.outcome, "plan_r": plan_r, "plan_profit": plan_r * u["risk_usd"]}
+
+
+def _usd(x: float) -> str:
+    return f"{'+' if x >= 0 else '−'}${abs(x):,.2f}"
+
+
+def compare_lines(rows: pd.DataFrame, running: list[tuple[Tracked, float | None]], fmt: dict, tz: str,
+                  since: pd.Timestamp) -> list[str]:
+    """Weekly report: every trade you closed yourself, with the plan's result for the same trade."""
+    out = ["", "✂️ <b>Your closes vs the bot's plan</b> (each trade followed to the end of its plan)"]
+    week = rows[pd.to_datetime(rows.your_time, utc=True, format="ISO8601") >= since] if len(rows) else rows
+    for r in week.sort_values("your_time").itertuples() if len(week) else ():
+        f = fmt.get(r.symbol, lambda x: f"{x:g}")
+        diff = r.your_profit - r.plan_profit
+        out.append(f"• {r.side.upper()} {r.symbol} ({pd.Timestamp(r.created).tz_convert(tz):%a %d %b}, {FEED_NAMES.get(r.source, r.source)})\n"
+                   f"   You: closed {pd.Timestamp(r.your_time).tz_convert(tz):%a %H:%M} at {f(r.your_price)} → <b>{_usd(r.your_profit)}</b> ({r.your_r:+.1f}x)\n"
+                   f"   Plan: {PLAN_WORDS.get(r.plan_reason, r.plan_reason)} {pd.Timestamp(r.plan_time).tz_convert(tz):%a %H:%M} → "
+                   f"<b>{_usd(r.plan_profit)}</b> ({r.plan_r:+.1f}x)\n"
+                   f"   {'✅ You did better by' if diff > 0 else '❌ The plan did better by' if diff < 0 else 'Same:'} {_usd(abs(diff))[1:] if diff else ''}")
+    for t, cur in running:
+        u = t.user
+        now = f"{cur:+.1f}x ≈ {_usd(cur * u['risk_usd'])}" if cur is not None else "price n/a"
+        out.append(f"• {t.side.upper()} {t.symbol}: you closed {_usd(u['profit'])}; the plan is still running (now {now}).")
+    if not len(week) and not running:
+        out.append("• No trades closed by you this week.")
+    if len(rows):
+        n, you, plan = len(rows), rows.your_profit.sum(), rows.plan_profit.sum()
+        better = int((rows.your_profit > rows.plan_profit).sum())
+        out.append(f"<b>All {n} so far:</b> your closes {_usd(you)} · the plan {_usd(plan)} · "
+                   f"{'you are ahead by' if you >= plan else 'the plan is ahead by'} {_usd(abs(you - plan))[1:]} "
+                   f"(you did better on {better} of {n}).")
+    return out

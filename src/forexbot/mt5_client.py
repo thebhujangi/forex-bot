@@ -159,6 +159,8 @@ def position_history(mt5, known: list[str], server_time, since: datetime) -> dic
             h["open_price"], h["opened"], h["lots"] = d.price, when, h["lots"] + d.volume
         elif d.entry in (mt5.DEAL_ENTRY_OUT, mt5.DEAL_ENTRY_OUT_BY):
             h["close_price"], h["closed"], h["closed_lots"] = d.price, when, h["closed_lots"] + d.volume
+            h["by"] = {0: "you", 1: "you", 2: "you", 3: "bot", 4: "stop loss", 5: "take profit"}.get(
+                int(getattr(d, "reason", -1)), "other")
     for h in out.values():
         h["fully_closed"] = h["side"] is not None and h["closed_lots"] >= h["lots"] - 1e-9
     return {k: v for k, v in out.items() if v["side"] and v["opened"] is not None

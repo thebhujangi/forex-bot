@@ -182,3 +182,33 @@ def test_first_target_closed_by_mt5_moves_the_rest_to_breakeven(monkeypatch):
                        price=104, profit=38, opened=NOW, comment=second.comment)]
     bot.sync_mt5_trades(fake_m, pos, NOW)
     assert m.positions[0].sl == 100.2 and any("can't lose" in o["text"] for o in bot.state["outbox"])
+
+
+def test_your_close_is_followed_to_the_plans_end_and_compared(monkeypatch, tmp_path):
+    from forexbot.assistant import Position
+    from forexbot.signals import follow
+    m = FakeMT5()
+    bot, rb = make_bot(monkeypatch, m)
+    monkeypatch.setattr(rb, "COMPARE_FILE", tmp_path / "c.csv")
+    bot.tz = "Asia/Kuala_Lumpur"
+    src = rb.Source(name="crypto_trend", strategy="daily_trend", symbols=["XAUUSD"], horizon="LONG-TERM", tier="", stats="")
+    t = rb.track(sig(tp1=None, trail_distance=8.0), src)
+    bot.tracked = [t]
+    bot.execute([t])
+    p = m.positions[0]
+    bot.state.update(mt5_links={str(p.ticket): {"signal": t.id, "symbol": "XAUUSD", "side": "buy", "lots": p.volume,
+                                                "price": 100.2}}, mt5_links_ready=True)
+    m.positions = []                                              # you closed it on your phone at +1.0
+    hist = {p.ticket: dict(ticket=p.ticket, symbol="XAUUSD", side="buy", lots=p.volume, open_price=100.2, opened=NOW,
+                           close_price=101.0, closed=NOW, profit=16.0, fully_closed=True, by="you")}
+    bot.sync_mt5_trades(NS(position_history=lambda *a, **k: hist), [], NOW)
+    assert t.status == "shadow" and t.active and t.user["profit"] == 16.0
+    assert any("keep following it quietly" in o["text"] for o in bot.state["outbox"])
+    assert follow(t, pd.DataFrame({"high": [112.0], "low": [101.0]}), 108.0, SPEC) == []   # trail moves, no messages
+    assert follow(t, pd.DataFrame({"high": [112.0], "low": [101.0]}), 103.0, SPEC) == []   # trailing stop 104 hit
+    assert t.status == "closed" and round(t.result_r, 2) == 0.8
+    bot.save_compares()
+    text = "\n".join(bot.compare_report())
+    assert "You: closed" in text and "+$16.00" in text and "trailing stop" in text and "The plan did better" in text
+    bot.save_compares()
+    assert len(pd.read_csv(tmp_path / "c.csv")) == 1                                       # written once
