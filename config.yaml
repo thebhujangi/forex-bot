@@ -12,6 +12,12 @@ risk:
   # Block a new trade if (today's realised loss + risk of all open trades + this trade)
   # could exceed this % of the day's starting balance. Prop firm limit is usually 5%.
   daily_loss_limit_pct: 4.0
+  # Markets that move together: total risk of open trades + pending orders in a group, as % of the
+  # balance (added 2026-12-14). A new trade is made smaller to fit, or not placed if even the
+  # smallest lot won't fit. Counts every open trade in MT5, yours and the bot's.
+  groups:
+    crypto: {symbols: [BTCUSD, ETHUSD, XRPUSD], max_pct: 3.0}
+    metals_oil: {symbols: [XAUUSD, XAGUSD, XBRUSD, XTIUSD], max_pct: 3.0}
 
 broker:
   name: Elev8
@@ -116,6 +122,7 @@ signals:
     stats: "Daily trend breakout on EUR/USD and GBP/USD. Demo only. Testing says this loses on average."
     experimental: true
   - name: x_crypto_breakout
+    enabled: false    # OFF 2026-12-14 (user): live 23 Nov-13 Dec -10.2x risk over 19 trades; failed testing
     strategy: london_breakout
     symbols: [BTCUSD, ETHUSD]
     horizon: INTRADAY
@@ -123,6 +130,7 @@ signals:
     stats: "Breakout of the quiet overnight range when London opens. Demo only. Testing says this slightly loses on average."
     experimental: true
   - name: x_crypto_pullback
+    enabled: false    # OFF 2026-12-14 (user): live 23 Nov-13 Dec -5.4x risk over 22 trades; failed testing
     strategy: trend_pullback
     symbols: [BTCUSD, ETHUSD]
     horizon: INTRADAY
@@ -131,6 +139,7 @@ signals:
     params: {timeframe: M15, max_hold_bars: 32, expiry_bars: 8, cooldown_bars: 8}
     experimental: true
   - name: x_fx_ny_range
+    enabled: false    # OFF 2026-12-14 (user): live 23 Nov-13 Dec -4.3x risk over 35 trades; failed testing
     strategy: london_breakout
     symbols: [XAUUSD, EURUSD, GBPUSD]
     horizon: INTRADAY
@@ -180,7 +189,8 @@ grok:
 # Grok sees the live Elev8 candles and proposes exact trades; the bot's guard rules
 # (forexbot/grok_trades.py) decide what is sent. UNTESTED: judged live on demo. 1% risk like the others.
 grok_trades:
-  enabled: true
+  enabled: false               # OFF 2026-12-14 (user): 0 trades sent in ~300 hourly checks, ~US$36/month;
+                               # the once-a-day paper calls (grok: above) stay on at ~US$0.30/month
   model: grok-4.7
   every_minutes: 60
   symbols: [BTCUSD, ETHUSD, XRPUSD, XAUUSD, XAGUSD, XBRUSD, XTIUSD, EURUSD, GBPUSD]

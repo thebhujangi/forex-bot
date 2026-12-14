@@ -63,8 +63,29 @@ def lots_for(spec: SymbolSpec, balance: float, risk_pct: float, entry: float, sl
     return spec.volume_min, f" (smallest lot size, risks {pct:.1f}% instead of {risk_pct:g}%)"
 
 
+def group_risk(mt5, names: dict[str, str], specs: dict, symbols: list[str]) -> float:
+    """Money that would be lost if every open trade and pending bot order in these markets hit its stop.
+    A stop already past the entry (profit locked in) counts as 0. A trade with no stop has no limit, so it
+    is counted as a 2% move against it."""
+    by_broker = {names[s]: s for s in symbols if s in names}
+    total = 0.0
+    for p in mt5.positions_get() or ():
+        s = by_broker.get(p.symbol)
+        if s is None:
+            continue
+        buy = p.type == mt5.POSITION_TYPE_BUY
+        dist = (p.price_open - p.sl if buy else p.sl - p.price_open) if p.sl else 0.02 * p.price_open
+        total += max(0.0, dist) * specs[s].money_per_price_unit(p.volume, p.price_open)
+    for o in mt5.orders_get() or ():
+        s = by_broker.get(o.symbol)
+        if s is None or o.magic != MAGIC or not o.sl:
+            continue
+        total += abs(o.price_open - o.sl) * specs[s].money_per_price_unit(o.volume_current, o.price_open)
+    return total
+
+
 def place(mt5, broker_symbol: str, sig: Signal, spec: SymbolSpec, signal_id: str, balance: float,
-          risk_pct: float, sl: float | None = None) -> list[Placed]:
+          risk_pct: float, sl: float | None = None, room_usd: float | None = None) -> list[Placed]:
     """Send the signal's order(s): one per take profit (a two-target signal becomes two orders of half
     the size, as MT5 allows one take profit per order). `sl` overrides the signal's stop (a trailing
     stop that has already moved)."""
@@ -82,7 +103,16 @@ def place(mt5, broker_symbol: str, sig: Signal, spec: SymbolSpec, signal_id: str
     targets = [t for t in (sig.tp1, sig.tp2) if t is not None] or [None]
     if market and targets[-1] is not None and sign * (targets[-1] - price) <= 0:
         return [Placed(False, f"price {spec.fmt(price)} is already past the target {spec.fmt(targets[-1])}")]
-    lots, note = lots_for(spec, balance, risk_pct, price, sl, len(targets))
+    if room_usd is not None and room_usd < balance * risk_pct / 100:
+        smallest = len(targets) * position_size(spec, balance, 100, price, sl)["min_lot_risk_usd"]
+        if room_usd <= 0 or smallest > room_usd:
+            return [Placed(False, f"the group risk limit is reached (only ${max(room_usd, 0):,.2f} of room left; "
+                                  f"the smallest trade would risk ${smallest:,.2f})")]
+        risk_pct = room_usd / balance * 100            # shrink this trade to fit the group limit
+        lots, note = lots_for(spec, balance, risk_pct, price, sl, len(targets))
+        note += f" (made smaller to stay within the group risk limit)"
+    else:
+        lots, note = lots_for(spec, balance, risk_pct, price, sl, len(targets))
     kinds = {("buy", "limit"): mt5.ORDER_TYPE_BUY_LIMIT, ("sell", "limit"): mt5.ORDER_TYPE_SELL_LIMIT,
              ("buy", "stop"): mt5.ORDER_TYPE_BUY_STOP, ("sell", "stop"): mt5.ORDER_TYPE_SELL_STOP,
              ("buy", "market"): mt5.ORDER_TYPE_BUY, ("sell", "market"): mt5.ORDER_TYPE_SELL}

@@ -141,7 +141,7 @@ def main():
     ap.add_argument("--download", action="store_true")
     args = ap.parse_args()
     cfg = load_config()
-    feeds = [Source(**s) for s in cfg["signals"]]
+    feeds = [f for f in (Source(**s) for s in cfg["signals"]) if f.enabled]
     if args.download:
         syms = sorted({s for f in feeds for s in f.symbols})
         subprocess.run([sys.executable, str(Path(__file__).with_name("download_data.py")), "--symbols", *syms,

@@ -137,7 +137,7 @@ class Bot:
         self.costs = {}
         self.mt5 = None
         self.names: dict[str, str] = {}
-        self.sources = [Source(**s) for s in cfg.get("signals", [])]
+        self.sources = [x for x in (Source(**s) for s in cfg.get("signals", [])) if x.enabled]
         gt_cfg = cfg.get("grok_trades") or {}
         # Grok's trades are made by grok_trades(), not by a strategy, so this feed isn't in self.sources.
         self.grok_src = Source(name="x_grok", strategy="grok", symbols=gt_cfg.get("symbols", []), horizon="INTRADAY",
@@ -311,7 +311,15 @@ class Bot:
                 sig = Signal(strategy=t.source, symbol=t.symbol, side=t.side, order_type="market",
                              created=pd.Timestamp(t.created), entry=t.entry, sl=t.sl, tp1=t.tp1,
                              trail_distance=t.trail_distance)
-            res = ex.place(self.mt5, self.names[t.symbol], sig, spec, t.id, balance, risk, sl=t.cur_sl)
+            room, group = None, None
+            for gname, g in (self.cfg["risk"].get("groups") or {}).items():
+                if t.symbol in g["symbols"]:
+                    used = ex.group_risk(self.mt5, self.names, self.specs, g["symbols"])
+                    room, group = balance * g["max_pct"] / 100 - used, (gname, g["max_pct"], used)
+            res = ex.place(self.mt5, self.names[t.symbol], sig, spec, t.id, balance, risk, sl=t.cur_sl, room_usd=room)
+            if group:
+                lines.append(f"• {group[0].replace('_', ' & ')} trades already open risk {group[2] / balance * 100:.1f}% "
+                             f"of your account (limit {group[1]:g}%).")
             if any(r.ok for r in res):
                 t.auto, t.placed, t.status = True, True, "placed"
             lines += [("✅ " if r.ok else "❌ ") + html.escape(r.text) for r in res]

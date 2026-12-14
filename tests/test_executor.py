@@ -200,7 +200,8 @@ def test_your_close_is_followed_to_the_plans_end_and_compared(monkeypatch, tmp_p
                                                 "price": 100.2}}, mt5_links_ready=True)
     m.positions = []                                              # you closed it on your phone at +1.0
     hist = {p.ticket: dict(ticket=p.ticket, symbol="XAUUSD", side="buy", lots=p.volume, open_price=100.2, opened=NOW,
-                           close_price=101.0, closed=NOW, profit=16.0, fully_closed=True, by="you")}
+                           close_price=101.0, closed=pd.Timestamp.now(tz="UTC"), profit=16.0,
+                           fully_closed=True, by="you")}
     bot.sync_mt5_trades(NS(position_history=lambda *a, **k: hist), [], NOW)
     assert t.status == "shadow" and t.active and t.user["profit"] == 16.0
     assert any("keep following it quietly" in o["text"] for o in bot.state["outbox"])
@@ -212,3 +213,30 @@ def test_your_close_is_followed_to_the_plans_end_and_compared(monkeypatch, tmp_p
     assert "You: closed" in text and "+$16.00" in text and "trailing stop" in text and "The plan did better" in text
     bot.save_compares()
     assert len(pd.read_csv(tmp_path / "c.csv")) == 1                                       # written once
+
+
+def test_group_risk_limit_shrinks_or_blocks_a_new_trade():
+    m = FakeMT5()
+    names = {"XAUUSD": "XAUUSD"}
+    specs = {"XAUUSD": SPEC}
+    assert ex.group_risk(m, names, specs, ["XAUUSD"]) == 0
+    ex.place(m, "XAUUSD", sig(), SPEC, "one", 10_000, 1.0)                   # ~1% at risk
+    used = ex.group_risk(m, names, specs, ["XAUUSD"])
+    assert 80 <= used <= 100
+    r = ex.place(m, "XAUUSD", sig(), SPEC, "two", 10_000, 1.0, room_usd=30.0)   # only $30 of room left
+    assert r[0].ok and "made smaller" in r[0].text and m.sent[-1]["volume"] < m.sent[0]["volume"]
+    before = len(m.sent)
+    r = ex.place(m, "XAUUSD", sig(), SPEC, "three", 10_000, 1.0, room_usd=1.0)               # no room
+    assert not r[0].ok and "group risk limit" in r[0].text and len(m.sent) == before
+    m.positions[0].sl = 101.0                                                  # stop moved past entry: no risk left
+    assert ex.group_risk(m, names, specs, ["XAUUSD"]) < used
+
+
+def test_switched_off_feeds_send_nothing_new():
+    import run_bot as rb
+    from forexbot.config import load_config
+    cfg = load_config()
+    on = {s["name"] for s in cfg["signals"] if s.get("enabled", True)}
+    assert {"x_crypto_breakout", "x_crypto_pullback", "x_fx_ny_range"}.isdisjoint(on)
+    assert {"crypto_trend", "crypto_trend_4h", "commodity_trend"} <= on
+    assert cfg["grok_trades"]["enabled"] is False and cfg["grok"]["enabled"] is True

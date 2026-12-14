@@ -30,6 +30,7 @@ class Source:
     stats: str              # one plain-English line about the backtest
     params: dict = field(default_factory=dict)
     experimental: bool = False  # ⚗️ failed testing: sent for demo practice, kept out of the target scoreboard
+    enabled: bool = True        # false: no new signals (signals already sent are still followed)
     news_hold_minutes: int = 0  # >0: no new signal this close to high-impact news for the market
     pause_after: int = 0        # >0: pause the feed after this many finished trades if they average...
     pause_below_r: float = -0.2 # ...below this (x risk)
