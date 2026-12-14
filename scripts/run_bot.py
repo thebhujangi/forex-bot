@@ -1306,14 +1306,14 @@ class Bot:
             raise
         except Exception as e:
             # A website or the internet being slow is normal and fixes itself: one short line, no traceback.
-            net = isinstance(e, NETWORK_ERRORS) and not isinstance(e, urllib.error.HTTPError)
+            net = isinstance(e, NETWORK_ERRORS)      # incl. a website refusing (e.g. Grok: 402 credit used up)
             text = f"{e}" if isinstance(e, TelegramError) else (
                 f"{type(e).__name__}: {e}" if net else traceback.format_exc())
             last = self._errors.get(name)
             if last is None or last[0] != text or time.time() - last[1] > 600:
                 self._errors[name] = (text, time.time())
                 log(f"{name}: telegram error: {text}" if isinstance(e, TelegramError) else
-                    f"{name}: network hiccup ({text}); will try again" if net else f"{name}: error:\n{text}")
+                    f"{name}: network or website problem ({text}); will try again" if net else f"{name}: error:\n{text}")
             return False
 
     def step(self, wait: int):

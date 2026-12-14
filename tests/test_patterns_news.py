@@ -193,7 +193,7 @@ def test_network_hiccups_are_one_line_and_real_bugs_keep_their_traceback(monkeyp
     def bug():
         raise TypeError("Invalid value")
     assert bot.guarded("grok-trades", slow) is False and bot.guarded("x", bug) is False
-    assert lines[0] == "grok-trades: network hiccup (TimeoutError: The read operation timed out); will try again"
+    assert lines[0] == "grok-trades: network or website problem (TimeoutError: The read operation timed out); will try again"
     assert "Traceback" in lines[1]
 
     def missing():
