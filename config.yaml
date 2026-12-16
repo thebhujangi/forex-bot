@@ -6,7 +6,9 @@ account:
   currency: USD
 
 risk:
-  risk_per_trade_pct: 1.0      # % of balance lost if the stop loss is hit
+  risk_per_trade_pct: 0.75     # % of balance lost if the stop loss is hit. 0.75 from 2026-12-16 for the
+                               # practice prop challenge: passed FTMO-style rules 72% of the time in tests
+                               # (1%: 52%, 0.5%: 89% but ~16 months)
   max_open_trades: 3
   max_trades_per_symbol: 1
   # Block a new trade if (today's realised loss + risk of all open trades + this trade)
@@ -18,6 +20,16 @@ risk:
   groups:
     crypto: {symbols: [BTCUSD, ETHUSD, XRPUSD], max_pct: 3.0}
     metals_oil: {symbols: [XAUUSD, XAGUSD, XBRUSD, XTIUSD], max_pct: 3.0}
+
+# Prop-firm rules the bot obeys before every trade (forexbot/prop.py). On the demo this runs as a
+# PRACTICE challenge from the day it was switched on (2026-12-16). FTMO-style 2-step: +10% then +5%,
+# never -5% in a day (from the day's starting balance, midnight Prague) or -10% overall.
+prop_rules:
+  enabled: true
+  daily_loss_pct: 5.0
+  max_loss_pct: 10.0
+  buffer_pct: 1.0
+  targets: [10.0, 5.0]
 
 broker:
   name: Elev8
@@ -39,6 +51,10 @@ symbols: [XAUUSD, EURUSD, GBPUSD, USDJPY]
 # "Place trade" on its signal (any account MT5 is logged into); otherwise it only reads.
 bot:
   timezone: Asia/Kuala_Lumpur  # times in messages
+  # Auto-place (2026-12-16, user): signals from TESTED feeds that arrive in this window (Malaysia time) are
+  # placed in MT5 straight away, as if you had tapped Place trade. Outside it, the bot waits for your tap.
+  # Change in Telegram: /auto off, /auto on, /auto 23:30-07:30
+  auto_place: {enabled: true, start: "00:00", end: "08:00"}
   watch_symbols: [XAUUSD, EURUSD, GBPUSD]
   news_impacts: [High]         # Forex Factory impact levels to warn about
   news_warning_minutes: 30

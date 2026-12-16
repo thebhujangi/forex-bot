@@ -35,7 +35,7 @@ class FakeMT5:
         return NS(connected=True, trade_allowed=self.algo)
 
     def account_info(self):
-        return NS(trade_expert=True, balance=10_000.0)
+        return NS(trade_expert=True, balance=10_000.0, equity=getattr(self, "equity", 10_000.0))
 
     def last_error(self):
         return (1, "x")
@@ -240,3 +240,41 @@ def test_switched_off_feeds_send_nothing_new():
     assert {"x_crypto_breakout", "x_crypto_pullback", "x_fx_ny_range"}.isdisjoint(on)
     assert on == {"crypto_trend", "crypto_trend_4h", "commodity_trend"}
     assert cfg["grok_trades"]["enabled"] is False and cfg["grok"]["enabled"] is True
+
+
+def test_prop_limits_keep_the_worst_case_above_both_lines():
+    from forexbot.prop import Limits
+    lim = Limits(initial=10_000, daily_loss_pct=5, max_loss_pct=10, buffer_pct=1)
+    assert lim.room(equity=10_000, day_start=10_000, open_risk=0) == (400.0, "daily loss limit")     # 4% today
+    assert lim.room(equity=9_300, day_start=9_400, open_risk=0)[1] == "maximum loss limit"           # 9,000 floor closer
+    assert round(lim.room(equity=9_300, day_start=9_400, open_risk=100)[0], 2) == 100.0   # 9,300 - 100 - 9,100
+
+
+def test_place_trade_respects_the_prop_daily_limit(monkeypatch):
+    m = FakeMT5()
+    bot, rb = make_bot(monkeypatch, m)
+    bot.cfg["prop_rules"] = {"enabled": True, "daily_loss_pct": 5, "max_loss_pct": 10, "buffer_pct": 1}
+    bot.cfg["risk"]["groups"] = {}
+    src = rb.Source(name="commodity_trend", strategy="daily_trend", symbols=["XAUUSD"], horizon="LONG-TERM", tier="", stats="")
+    bot.state["prop"] = {"initial": 10_000.0, "started": NOW.isoformat(), "day": rb.prop.day_key(pd.Timestamp.now(tz="UTC")),
+                         "day_start": 10_000.0}
+    m.equity = 9_620.0                                   # down 3.8% today: $20 of room under the 4% line
+    t = rb.track(sig(tp1=None, trail_distance=8.0), src)
+    bot.tracked = [t]
+    assert "made smaller" in bot.execute([t]) and m.sent[-1]["volume"] * 5.2 * 100 <= 20 + 1e-6
+    m.positions, m.equity = [], 9_605.0                   # $5 of room: even the smallest trade ($5.20) won't fit
+    t2 = rb.track(sig(tp1=None, trail_distance=8.0), src)
+    bot.tracked = [t2]
+    text = bot.execute([t2])
+    assert "Not placed" in text and "limit" in text and m.positions == []
+
+
+def test_auto_place_window(monkeypatch):
+    m = FakeMT5()
+    bot, rb = make_bot(monkeypatch, m)
+    bot.bc = {"auto_place": {"enabled": True, "start": "00:00", "end": "00:00"}}
+    bot.tz = "Asia/Kuala_Lumpur"
+    bot.state["auto_hours"] = ["00:00", "23:59"]
+    assert bot.auto_window() is True
+    assert "off" in bot.cmd_auto(["off"]) and bot.auto_window() is False
+    assert "on" in bot.cmd_auto(["22:00-06:00"]) and bot.state["auto_hours"] == ["22:00", "06:00"]

@@ -34,6 +34,7 @@ from forexbot import myfxbook as fxb
 from forexbot import grok
 from forexbot import executor as ex
 from forexbot import learning as ln
+from forexbot import prop
 from forexbot import review
 from forexbot import grok_trades as gt
 from forexbot.analysis import briefing, levels, market_line
@@ -79,6 +80,7 @@ markets every hour; the bot only sends trades that pass its safety rules). Demo 
 /markets: the price each market needs to reach for its next signal
 /patterns: chart patterns on your markets now, with how each did in testing
 /learn: what the bot has learned (monthly check) and lessons from your trades and closes
+/auto: auto-place times for tested signals (/auto off, /auto on, /auto 23:30-07:30)
 /patterns off, /patterns on: stop or restart chart-pattern signals
 /grok: how Grok's trades are doing vs what Grok costs, plus its daily calls
 /grok off, /grok on: stop or restart Grok's trade signals
@@ -248,6 +250,7 @@ class Bot:
                 reply = {"/size": self.cmd_size, "/news": self.cmd_news, "/status": self.cmd_status,
                          "/signals": self.cmd_signals, "/markets": self.cmd_markets, "/grok": self.cmd_grok, "/crowd": self.cmd_crowd, "/report": self.cmd_report,
                          "/headlines": self.cmd_headlines, "/patterns": self.cmd_patterns, "/learn": self.cmd_learn,
+                         "/auto": self.cmd_auto,
                          "/help": lambda a: HELP, "/start": lambda a: HELP}.get(cmd, lambda a: None)(args)
             except Exception as e:
                 reply = f"Sorry, that didn't work: {html.escape(str(e))}"
@@ -316,6 +319,11 @@ class Bot:
                 if t.symbol in g["symbols"]:
                     used = ex.group_risk(self.mt5, self.names, self.specs, g["symbols"])
                     room, group = balance * g["max_pct"] / 100 - used, (gname, g["max_pct"], used)
+            p_room = self.prop_room()
+            if p_room is not None:
+                if p_room[0] < (room if room is not None else float('inf')):
+                    lines.append(f"• Prop {p_room[1]}: ${max(p_room[0], 0):,.2f} of room left for new risk.")
+                room = p_room[0] if room is None else min(room, p_room[0])
             res = ex.place(self.mt5, self.names[t.symbol], sig, spec, t.id, balance, risk, sl=t.cur_sl, room_usd=room)
             if group:
                 lines.append(f"• {group[0].replace('_', ' & ')} trades already open risk {group[2] / balance * 100:.1f}% "
@@ -329,6 +337,90 @@ class Bot:
         tail = ("\nI'll move the stop, delete unused orders and close on time for you, and tell you each time."
                 if ok else "\nNothing was left half-placed. You can still place it yourself.")
         return head + "\n" + "\n".join(lines) + tail
+
+    def auto_window(self) -> bool:
+        a = self.bc.get("auto_place") or {}
+        on = self.state.get("auto_on", a.get("enabled", False))
+        if not on:
+            return False
+        start, end = (parse_hm(x) for x in self.state.get("auto_hours", [a.get("start", "00:00"), a.get("end", "08:00")]))
+        now = pd.Timestamp.now(tz=self.tz).time()
+        return start <= now < end if start < end else (now >= start or now < end)
+
+    def cmd_auto(self, args=None) -> str:
+        a = self.bc.get("auto_place") or {}
+        if args:
+            x = args[0].lower()
+            if x in ("on", "off"):
+                self.state["auto_on"] = x == "on"
+            elif "-" in x:
+                s, e = x.split("-", 1)
+                parse_hm(s), parse_hm(e)
+                self.state["auto_hours"], self.state["auto_on"] = [s, e], True
+            log(f"auto-place set to {args[0]} by you")
+        on = self.state.get("auto_on", a.get("enabled", False))
+        s, e = self.state.get("auto_hours", [a.get("start", "00:00"), a.get("end", "08:00")])
+        return (f"😴 Auto-place is <b>on</b> from {s} to {e} (Malaysia time): tested signals in those hours go "
+                f"straight into MT5 and I message you what I placed. Other times I wait for your tap." if on else
+                "Auto-place is <b>off</b>: every signal waits for your tap. /auto on to switch it back on.")
+
+    # ---------- prop-firm rules (forexbot/prop.py) ----------
+    def prop_limits(self):
+        p = self.cfg.get("prop_rules") or {}
+        if not p.get("enabled") or not self.ensure_mt5():
+            return None
+        acc = self.mt5.account_info()
+        st = self.state.setdefault("prop", {})
+        if "initial" not in st:                      # practice challenge starts now
+            st.update(initial=acc.balance, started=pd.Timestamp.now(tz="UTC").isoformat(), step=1,
+                      lowest=acc.equity, worst_day_pct=0.0)
+        day = prop.day_key(pd.Timestamp.now(tz="UTC"))
+        if st.get("day") != day:                     # new day at the firm: its starting balance is the reference
+            st["day"], st["day_start"] = day, acc.balance
+        lim = prop.Limits(st["initial"], p.get("daily_loss_pct", 5.0), p.get("max_loss_pct", 10.0), p.get("buffer_pct", 1.0))
+        return lim, st, acc
+
+    def prop_room(self):
+        got = self.prop_limits()
+        if got is None:
+            return None
+        lim, st, acc = got
+        open_risk = ex.group_risk(self.mt5, self.names, self.specs, list(self.specs))
+        return lim.room(acc.equity, st["day_start"], open_risk)
+
+    def prop_watch(self):
+        """Every minute: track the challenge (worst day, lowest point, targets) and warn near a limit."""
+        if self.cloud or not self.due("prop", 60):
+            return
+        got = self.prop_limits()
+        if got is None:
+            return
+        lim, st, acc = got
+        st["lowest"] = min(st.get("lowest", acc.equity), acc.equity)
+        day_pct = (acc.equity - st["day_start"]) / st["initial"] * 100
+        st["worst_day_pct"] = min(st.get("worst_day_pct", 0.0), day_pct)
+        targets = (self.cfg.get("prop_rules") or {}).get("targets", [10.0, 5.0])
+        gain = (acc.balance / st["initial"] - 1) * 100
+        step = st.get("step", 1)
+        if step <= len(targets) and gain >= targets[step - 1]:
+            self.queue(f"prop_step:{step}", f"🎉 <b>Practice challenge step {step} passed</b>: {gain:+.2f}% "
+                       f"(target +{targets[step - 1]:g}%). On a real challenge you'd now move to "
+                       + (f"step {step + 1}." if step < len(targets) else "the funded account."))
+            st["step"] = step + 1
+        for name, used, limit in (("daily", -day_pct, lim.daily_loss_pct), ("total", (1 - acc.equity / st["initial"]) * 100, lim.max_loss_pct)):
+            if used >= 0.6 * limit:
+                self.send_once(f"prop_warn:{name}:{st['day'] if name == 'daily' else 'all'}",
+                               f"⚠️ <b>Prop {name} loss at {used:.1f}%</b> of the {limit:g}% limit. I won't open trades "
+                               f"that could break it; consider closing losing trades yourself.")
+
+    def prop_lines(self) -> list[str]:
+        got = self.prop_limits()
+        if got is None:
+            return []
+        lim, st, acc = got
+        return prop.progress_lines(st["initial"], acc.balance, acc.equity, st.get("worst_day_pct", 0.0),
+                                   st.get("lowest", acc.equity), st["started"], st.get("step", 1),
+                                   (self.cfg.get("prop_rules") or {}).get("targets", [10.0, 5.0]), lim)
 
     def manage(self, t, key: str, text: str) -> str:
         """Do in MT5 what a follow-up message asks, for trades the bot placed. Returns the message to send."""
@@ -420,6 +512,7 @@ class Bot:
                              tested_pct=targets.get("tested_monthly_pct"), tested={s.name for s in self.sources if not s.experimental}, positions=positions)
         try:
             text += "\n" + "\n".join(self.compare_report())
+            text += "\n".join(self.prop_lines())
         except Exception as e:
             log(f"closes-vs-plan section skipped: {e}")
         if self.grok_trade_lines(hist):
@@ -1208,6 +1301,12 @@ class Bot:
                      + [[("✅ Place trade", f"place:{ids}"), ("❌ Skip trade", f"skip:{ids}")]])
         self.tracked += new                   # only after Telegram has it
         log(f"signal sent {ids} {src.name} {sym} {'/'.join(s.side for s in sigs)}")
+        if self.auto_window() and not src.experimental and not self.cloud:
+            try:
+                self.queue(f"auto:{ids}", "😴 <b>Auto-placed while you sleep</b>\n" + self.execute(new))
+            except Exception as e:
+                self.queue(f"auto:{ids}", f"⚠️ Auto-place didn't work ({html.escape(str(e))}). Tap Place trade if you want it.")
+                log(f"auto-place {ids} failed: {e}")
         pd.DataFrame([{"id": t.id, "source": src.name, "symbol": sym, "side": t.side, "sent": now.isoformat(),
                        "lean": net, "headlines": len(items), "why": s.reason[:80]} for t, s in zip(new, sigs)]).to_csv(
             LEAN_FILE, mode="a", header=not LEAN_FILE.exists(), index=False)
@@ -1325,7 +1424,7 @@ class Bot:
             time.sleep(wait)                     # Telegram didn't wait for us: keep the pace
         for name, job in (("crowd", self.record_crowd), ("headlines", self.check_headlines),
                           ("signals", self.scan_signals), ("follow-ups", self.follow_signals),
-                          ("news-reaction", self.news_reaction),
+                          ("news-reaction", self.news_reaction), ("prop", self.prop_watch),
                           ("mt5", None if self.cloud else self.monitor), ("outbox", self.flush_outbox),
                           ("brief", self.morning_brief), ("grok", self.grok_daily), ("grok-trades", self.grok_trades),
                           ("report", self.weekly_report), ("learning", self.learning_jobs), ("history", self.save_history)):
