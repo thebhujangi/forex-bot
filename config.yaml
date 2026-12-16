@@ -115,6 +115,7 @@ signals:
   # x_crypto_pullback (M15 BTC/ETH): -0.13R over 3,663 trades 2019-26.
   # x_fx_ny_range (XAU/EUR/GBP): -0.16R in-sample, -$392 live (Oct).
   - name: fx_gold_trend
+    enabled: false    # OFF 2026-12-16 (user): tested feeds only; this one failed testing
     strategy: daily_trend
     symbols: [EURUSD, GBPUSD]
     horizon: LONG-TERM
@@ -156,6 +157,7 @@ signals:
   # than 95% of random copies, but that list was made AFTER seeing the results and every t is < 2, so
   # expect less than these numbers, possibly nothing. Live demo results are the real test.
   - name: x_patterns_h4
+    enabled: false    # OFF 2026-12-16 (user): tested feeds only; this one failed testing
     strategy: chart_patterns
     symbols: [BTCUSD, ETHUSD, XRPUSD, XAUUSD, XAGUSD, XBRUSD, XTIUSD, SPX500, NAS100, EURUSD, GBPUSD]
     horizon: INTRADAY
@@ -166,6 +168,7 @@ signals:
     news_hold_minutes: 30
     pause_after: 20
   - name: x_patterns_d1
+    enabled: false    # OFF 2026-12-16 (user): tested feeds only; this one failed testing
     strategy: chart_patterns
     symbols: [BTCUSD, ETHUSD, XRPUSD, XAUUSD, XAGUSD, XBRUSD, XTIUSD, SPX500, NAS100, EURUSD, GBPUSD]
     horizon: INTRADAY

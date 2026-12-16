@@ -238,5 +238,5 @@ def test_switched_off_feeds_send_nothing_new():
     cfg = load_config()
     on = {s["name"] for s in cfg["signals"] if s.get("enabled", True)}
     assert {"x_crypto_breakout", "x_crypto_pullback", "x_fx_ny_range"}.isdisjoint(on)
-    assert {"crypto_trend", "crypto_trend_4h", "commodity_trend"} <= on
+    assert on == {"crypto_trend", "crypto_trend_4h", "commodity_trend"}
     assert cfg["grok_trades"]["enabled"] is False and cfg["grok"]["enabled"] is True
