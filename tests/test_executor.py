@@ -278,3 +278,15 @@ def test_auto_place_window(monkeypatch):
     assert bot.auto_window() is True
     assert "off" in bot.cmd_auto(["off"]) and bot.auto_window() is False
     assert "on" in bot.cmd_auto(["22:00-06:00"]) and bot.state["auto_hours"] == ["22:00", "06:00"]
+
+
+def test_markets_of_switched_off_feeds_and_open_trades_keep_their_prices(monkeypatch):
+    import run_bot as rb
+    from forexbot.config import load_config
+    bot = rb.Bot.__new__(rb.Bot)
+    bot.cfg = load_config()
+    bot.bc = bot.cfg["bot"]
+    src = rb.Source(name="x", strategy="daily_trend", symbols=["NAS100"], horizon="LONG-TERM", tier="", stats="")
+    bot.tracked = [rb.track(sig(symbol="NAS100"), src)]
+    syms = bot.all_symbols
+    assert "SPX500" in syms and "NAS100" in syms and "BTCUSD" in syms     # SPX only in a switched-off feed

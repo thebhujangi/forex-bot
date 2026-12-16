@@ -159,10 +159,13 @@ class Bot:
 
     @property
     def all_symbols(self) -> list[str]:
+        """Every market the bot may need prices for: watched ones, every feed's (switched off ones too, because
+        their signals already sent are still followed) and any market with a signal still being followed."""
         syms = list(self.bc["watch_symbols"])
-        for s in self.sources:
-            syms += [x for x in s.symbols if x not in syms]
-        return syms
+        for s in self.cfg.get("signals", []):
+            syms += [x for x in s["symbols"] if x not in syms]
+        syms += [t.symbol for t in getattr(self, "tracked", []) if t.active and t.symbol not in syms]
+        return list(dict.fromkeys(syms))
 
     def due(self, name: str, seconds: float) -> bool:
         """Simple timers that survive restarts (the cloud copy restarts every 15 minutes)."""
@@ -1345,8 +1348,8 @@ class Bot:
                     if price is None:
                         continue
                     alerts = follow(t, bars[bars.index >= created], price, self.specs[t.symbol])
-            except FeedError as e:
-                log(f"follow-up skipped for {t.symbol}: {e}")
+            except (FeedError, KeyError) as e:          # one market's problem must not stop the others
+                log(f"follow-up skipped for {t.symbol}: {e!r}")
                 continue
             checked[t.id] = time.time()
             for key, text in alerts:
